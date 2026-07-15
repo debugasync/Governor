@@ -1,0 +1,100 @@
+# Governor
+
+Adaptive quality for Roblox. Measures the client's frame time and scales the systems you register to hold a target frame rate.
+
+Roblox graphics quality is a single 1 to 10 gauge covering engine level work like shadows, textures and render distance. It does not cover game specific costs like particles, NPC update rates or custom effects, and the level Automatic selects is not readable from a script.
+
+Governor operates on game systems instead. Each system is registered with a set of tiers, and Governor selects a tier per system based on measured frame time.
+
+## how it works
+
+Frame deltas are sampled every RenderStepped into a ring buffer. Once a second it takes the 95th percentile frame time. A percentile is used instead of an average so short stalls are not averaged out.
+
+If the frame rate is under target, it drops one tier on the highest priority system still above its floor. If the frame rate is over target by more than the headroom margin, it raises one tier on the lowest priority system still below its ceiling.
+
+After any change the samples are cleared and decisions pause for a cooldown. The old samples reflect the tier that was just replaced, and without the pause the tiers oscillate.
+
+## use
+
+```lua
+local Governor = require(game.ReplicatedStorage.Governor)
+
+Governor.Configure({ TargetFrameRate = 60 })
+
+Governor.Register({
+    Name = "Particles",
+    Priority = 3,
+    Tiers = {0, 0.5, 1},
+    Apply = function(Value)
+        ParticleScale = Value
+    end
+})
+
+Governor.Register({
+    Name = "NpcUpdateRate",
+    Priority = 2,
+    Tiers = {10, 30, 60},
+    Apply = function(Value)
+        NpcHertz = Value
+    end
+})
+
+Governor.Register({
+    Name = "Tracers",
+    Priority = 1,
+    Tiers = {false, true},
+    Apply = function(Value)
+        TracersEnabled = Value
+    end
+})
+
+Governor.Prime()
+Governor.Start()
+```
+
+Tiers are ordered cheapest first. Index 1 is the floor, the last index is the richest. `Apply` runs with the tier value and its index whenever the tier changes, including once at registration.
+
+`Priority` orders which system moves first. Higher priority is dropped before lower and restored after it.
+
+`Prime` sets an opening tier from the device. Mobile starts at the floor, console mid, desktop at the top.
+
+## manual override
+
+`SetTier` forces a system to a tier. `Lock` excludes it from automatic changes so a manual choice holds.
+
+```lua
+Governor.SetTier("Particles", 3)
+Governor.Lock("Particles", true)
+```
+
+## api
+
+| call | does |
+| --- | --- |
+| Configure(Options) | override config |
+| Register(Definition) | add a system, returns it |
+| Unregister(Name) | remove a system |
+| Start() | begin sampling and deciding |
+| Stop() | disconnect |
+| Prime() | set opening tiers from device, returns the device kind |
+| Step() | run one decision by hand |
+| SetTier(Name, Tier) | force a tier |
+| GetTier(Name) | returns tier index and value |
+| Lock(Name, Locked) | exclude from automatic changes |
+| GetFrameRate() | current percentile frame rate, nil until enough samples |
+| OnChanged(Callback) | fires on every tier change |
+| Report() | printable state summary |
+
+Config keys: `TargetFrameRate`, `Interval`, `Cooldown`, `Percentile`, `Headroom`, `Window`.
+
+## limitations
+
+- Client only. It measures render frames.
+- It only scales what you register. It cannot touch the engine graphics gauge, that property is not writable from a script.
+- It cannot attribute a drop to a specific system. It orders changes by the `Priority` values passed in.
+- One tier change per interval.
+- A tier change only helps if that system's frame cost differs across its tiers.
+
+## license
+
+MIT
