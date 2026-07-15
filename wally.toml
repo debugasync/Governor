@@ -1,0 +1,7 @@
+[package]
+name = "debugasync/governor"
+version = "0.1.0"
+registry = "https://github.com/UpliftGames/wally-index"
+realm = "shared"
+license = "MIT"
+description = "adaptive quality for roblox, scales your systems to hold a target frame rate"

@@ -1,0 +1,11 @@
+{
+    "name": "Governor",
+    "tree": {
+        "$className": "DataModel",
+        "ReplicatedStorage": {
+            "Governor": {
+                "$path": "src"
+            }
+        }
+    }
+}
