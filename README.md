@@ -16,6 +16,8 @@ After any change the samples are cleared and decisions pause for a cooldown. The
 
 A single frame slower than `PanicFrameTime` triggers an immediate downward step without waiting for the interval, so a sudden cliff like a large explosion is handled in one frame rather than after a full second of measurement.
 
+When two adjacent tiers of a system straddle the target, one too slow and one too fast, raising and dropping it repeatedly would oscillate. After a system is dropped it is blocked from raising for `RaiseBackoff` seconds, and if a raise is undone by a drop soon after, that block doubles up to `RaiseBackoffMax`. The system settles on the lower of the two tiers.
+
 ## use
 
 ```lua
@@ -128,7 +130,7 @@ end)
 | OnChanged(Callback) | fires on every tier change |
 | Report() | printable state summary |
 
-Config keys: `TargetFrameRate`, `Interval`, `Cooldown`, `Percentile`, `Headroom`, `Window`, `PanicFrameTime`, `StableAfter`.
+Config keys: `TargetFrameRate`, `Interval`, `Cooldown`, `Percentile`, `Headroom`, `Window`, `PanicFrameTime`, `StableAfter`, `RaiseBackoff`, `RaiseBackoffMax`.
 
 ## limitations
 

@@ -3,6 +3,7 @@
 -- Variables
 local Floor = math.floor
 local Clamp = math.clamp
+local Min = math.min
 local Huge = math.huge
 local Create = table.create
 local Remove = table.remove
@@ -32,7 +33,9 @@ local Config = {
     Headroom = 0.2,
     Window = 120,
     PanicFrameTime = 0.25,
-    StableAfter = 5
+    StableAfter = 5,
+    RaiseBackoff = 6,
+    RaiseBackoffMax = 60
 }
 
 
@@ -222,7 +225,10 @@ do
             Priority = Definition.Priority or 1,
             Apply = Definition.Apply,
             Tier = Clamp(Definition.Tier or #Definition.Tiers, 1, #Definition.Tiers),
-            Locked = Definition.Locked or false
+            Locked = Definition.Locked or false,
+            RaiseBlockUntil = 0,
+            RaiseBackoff = Config.RaiseBackoff,
+            LastRaise = 0
         }
 
         Systems.Index += 1
@@ -274,6 +280,18 @@ do
         return true
     end
 
+    Systems.MarkRaised = function(System)
+        System.LastRaise = Clock()
+    end
+
+    Systems.MarkDropped = function(System)
+        if Clock() - System.LastRaise < Config.Cooldown * 2 then
+            System.RaiseBackoff = Min(System.RaiseBackoff * 2, Config.RaiseBackoffMax)
+        end
+
+        System.RaiseBlockUntil = Clock() + System.RaiseBackoff
+    end
+
     Systems.NextDownward = function()
         local Choice
 
@@ -301,11 +319,12 @@ do
 
     Systems.NextUpward = function()
         local Choice
+        local Now = Clock()
 
         for i = 1, Systems.Index do
             local System = Systems.List[i]
 
-            if System.Locked or System.Tier >= #System.Tiers then
+            if System.Locked or System.Tier >= #System.Tiers or Now < System.RaiseBlockUntil then
                 continue
             end
 
@@ -345,6 +364,7 @@ do
             local System = Systems.NextDownward()
 
             if System and Systems.SetTier(System, System.Tier - 1) then
+                Systems.MarkDropped(System)
                 Samples.Reset()
                 HoldUntil = Clock() + Config.Cooldown
             end
@@ -356,6 +376,7 @@ do
             local System = Systems.NextUpward()
 
             if System and Systems.SetTier(System, System.Tier + 1) then
+                Systems.MarkRaised(System)
                 Samples.Reset()
                 HoldUntil = Clock() + Config.Cooldown
             end
@@ -370,6 +391,7 @@ do
         local System = Systems.NextDownward()
 
         if System and Systems.SetTier(System, System.Tier - 1) then
+            Systems.MarkDropped(System)
             Samples.Reset()
             HoldUntil = Clock() + Config.Cooldown
         end
