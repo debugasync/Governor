@@ -3,6 +3,7 @@
 -- Variables
 local Floor = math.floor
 local Clamp = math.clamp
+local Huge = math.huge
 local Create = table.create
 local Remove = table.remove
 local Sort = table.sort
@@ -29,7 +30,9 @@ local Config = {
     Cooldown = 2,
     Percentile = 0.95,
     Headroom = 0.2,
-    Window = 120
+    Window = 120,
+    PanicFrameTime = 0.25,
+    StableAfter = 5
 }
 
 
@@ -39,11 +42,17 @@ local Governor = {}
 local Samples = {}
 local Systems = {}
 local Device = {}
+local Stats = {}
 
 local Connection
 local Accumulator = 0
 local HoldUntil = 0
+local Paused = false
+local Stable = false
+
 local ChangedCallback
+local StableCallback
+local UnstableCallback
 
 
 -- Samples
@@ -106,6 +115,58 @@ do
         end
 
         return 1 / FrameTime
+    end
+end
+
+
+-- Stats
+do
+    Stats.Changes = 0
+    Stats.LastChange = 0
+    Stats.Start = 0
+    Stats.MinRate = Huge
+    Stats.MaxRate = 0
+
+    Stats.Reset = function()
+        Stats.Changes = 0
+        Stats.LastChange = Clock()
+        Stats.Start = Clock()
+        Stats.MinRate = Huge
+        Stats.MaxRate = 0
+    end
+
+    Stats.Note = function()
+        Stats.Changes += 1
+        Stats.LastChange = Clock()
+    end
+
+    Stats.Observe = function(Rate)
+        if Rate < Stats.MinRate then
+            Stats.MinRate = Rate
+        end
+
+        if Rate > Stats.MaxRate then
+            Stats.MaxRate = Rate
+        end
+    end
+
+    Stats.Uptime = function()
+        return Clock() - Stats.Start
+    end
+
+    Stats.Idle = function()
+        return Clock() - Stats.LastChange
+    end
+
+    Stats.Snapshot = function()
+        return {
+            Changes = Stats.Changes,
+            Uptime = Stats.Uptime(),
+            Idle = Stats.Idle(),
+            MinRate = Stats.MinRate == Huge and 0 or Stats.MinRate,
+            MaxRate = Stats.MaxRate,
+            Rate = Samples.FrameRate() or 0
+        }
     end
 end
 
@@ -208,6 +269,7 @@ do
 
         System.Tier = Tier
         Systems.Commit(System)
+        Stats.Note()
 
         return true
     end
@@ -299,6 +361,39 @@ do
             end
         end
     end
+
+    Governor.Panic = function()
+        if Clock() < HoldUntil then
+            return
+        end
+
+        local System = Systems.NextDownward()
+
+        if System and Systems.SetTier(System, System.Tier - 1) then
+            Samples.Reset()
+            HoldUntil = Clock() + Config.Cooldown
+        end
+    end
+
+    Governor.UpdateStability = function()
+        local ShouldBeStable = Systems.Index > 0
+            and not Paused
+            and Stats.Idle() >= Config.StableAfter
+
+        if ShouldBeStable and not Stable then
+            Stable = true
+
+            if StableCallback then
+                StableCallback()
+            end
+        elseif not ShouldBeStable and Stable then
+            Stable = false
+
+            if UnstableCallback then
+                UnstableCallback()
+            end
+        end
+    end
 end
 
 
@@ -356,6 +451,91 @@ do
         System.Locked = Locked ~= false
     end
 
+    Governor.Snapshot = function()
+        local Result = {}
+
+        for i = 1, Systems.Index do
+            local System = Systems.List[i]
+            Result[System.Name] = System.Tier
+        end
+
+        return Result
+    end
+
+    Governor.Restore = function(Snapshot)
+        for Name, Tier in next, Snapshot do
+            local System = Systems.ByName[Name]
+
+            if System then
+                Systems.SetTier(System, Tier)
+            end
+        end
+
+        Samples.Reset()
+        HoldUntil = Clock() + Config.Cooldown
+    end
+
+    Governor.GetSystems = function()
+        local Names = {}
+
+        for i = 1, Systems.Index do
+            Names[i] = Systems.List[i].Name
+        end
+
+        return Names
+    end
+
+    Governor.Each = function(Callback)
+        for i = 1, Systems.Index do
+            local System = Systems.List[i]
+            Callback(System.Name, System.Tier, System.Tiers[System.Tier], System.Locked)
+        end
+    end
+
+    Governor.Clear = function()
+        for i = Systems.Index, 1, -1 do
+            Systems.ByName[Systems.List[i].Name] = nil
+            Systems.List[i] = nil
+        end
+
+        Systems.Index = 0
+    end
+
+    Governor.Pause = function()
+        Paused = true
+        Samples.Reset()
+    end
+
+    Governor.Resume = function()
+        if not Paused then
+            return
+        end
+
+        Paused = false
+        Samples.Reset()
+        HoldUntil = Clock() + Config.Cooldown
+    end
+
+    Governor.IsPaused = function()
+        return Paused
+    end
+
+    Governor.IsStable = function()
+        return Stable
+    end
+
+    Governor.OnStable = function(Callback)
+        StableCallback = Callback
+    end
+
+    Governor.OnUnstable = function(Callback)
+        UnstableCallback = Callback
+    end
+
+    Governor.Stats = function()
+        return Stats.Snapshot()
+    end
+
     Governor.Prime = function()
         local Kind = Device.Detect()
 
@@ -377,17 +557,34 @@ do
         local Lines = {}
         local FrameRate = Samples.FrameRate()
 
+        local State = "settling"
+
+        if Paused then
+            State = "paused"
+        elseif Stable then
+            State = "stable"
+        end
+
         Lines[1] = Format(
-            "governor  %s  %.1f fps (target %d)",
+            "governor  %s  %.1f fps (target %d)  %s",
             Device.Detect(),
             FrameRate or 0,
-            Config.TargetFrameRate
+            Config.TargetFrameRate,
+            State
+        )
+
+        Lines[2] = Format(
+            "  min %.0f  max %.0f  changes %d  up %.0fs",
+            Stats.MinRate == Huge and 0 or Stats.MinRate,
+            Stats.MaxRate,
+            Stats.Changes,
+            Stats.Uptime()
         )
 
         for i = 1, Systems.Index do
             local System = Systems.List[i]
 
-            Lines[i + 1] = Format(
+            Lines[i + 2] = Format(
                 "  %-18s %s  (%d/%d)%s",
                 System.Name,
                 tostring(System.Tiers[System.Tier]),
@@ -409,9 +606,20 @@ do
 
         Accumulator = 0
         HoldUntil = Clock() + Config.Cooldown
+        Stats.Reset()
 
         Connection = RenderStepped:Connect(function(Delta)
+            if Paused then
+                return
+            end
+
             Samples.Push(Delta)
+
+            if Config.PanicFrameTime > 0 and Delta > Config.PanicFrameTime then
+                Governor.Panic()
+                Accumulator = 0
+                return
+            end
 
             Accumulator += Delta
 
@@ -421,7 +629,14 @@ do
 
             Accumulator = 0
 
+            local FrameRate = Samples.FrameRate()
+
+            if FrameRate then
+                Stats.Observe(FrameRate)
+            end
+
             Governor.Step()
+            Governor.UpdateStability()
         end)
     end
 

@@ -14,6 +14,8 @@ If the frame rate is under target, it drops one tier on the highest priority sys
 
 After any change the samples are cleared and decisions pause for a cooldown. The old samples reflect the tier that was just replaced, and without the pause the tiers oscillate.
 
+A single frame slower than `PanicFrameTime` triggers an immediate downward step without waiting for the interval, so a sudden cliff like a large explosion is handled in one frame rather than after a full second of measurement.
+
 ## use
 
 ```lua
@@ -67,6 +69,35 @@ Governor.SetTier("Particles", 3)
 Governor.Lock("Particles", true)
 ```
 
+## persistence
+
+`Snapshot` returns a table of system name to tier index. `Restore` applies one. A settled snapshot can be saved to a datastore and restored on the next join, so the client resumes at its previous tiers instead of converging again.
+
+```lua
+local Saved = Governor.Snapshot()
+
+Governor.Restore(Saved)
+```
+
+## pause
+
+`Pause` stops sampling and deciding. `Resume` clears the samples and continues after a cooldown. Frame time during a loading screen or cutscene does not reflect gameplay, so pausing keeps it out of the measurements.
+
+```lua
+Governor.Pause()
+Governor.Resume()
+```
+
+## stability
+
+Governor is stable once no tier has changed for `StableAfter` seconds. `OnStable` fires on entering that state and `OnUnstable` on leaving it.
+
+```lua
+Governor.OnStable(function()
+    print("settled at", Governor.GetFrameRate())
+end)
+```
+
 ## api
 
 | call | does |
@@ -74,6 +105,7 @@ Governor.Lock("Particles", true)
 | Configure(Options) | override config |
 | Register(Definition) | add a system, returns it |
 | Unregister(Name) | remove a system |
+| Clear() | remove every system |
 | Start() | begin sampling and deciding |
 | Stop() | disconnect |
 | Prime() | set opening tiers from device, returns the device kind |
@@ -81,18 +113,29 @@ Governor.Lock("Particles", true)
 | SetTier(Name, Tier) | force a tier |
 | GetTier(Name) | returns tier index and value |
 | Lock(Name, Locked) | exclude from automatic changes |
+| Snapshot() | table of system name to tier index |
+| Restore(Snapshot) | apply a snapshot |
+| GetSystems() | array of registered names |
+| Each(Callback) | iterate name, tier, value, locked |
+| Pause() | stop sampling and deciding |
+| Resume() | continue after a cooldown |
+| IsPaused() | boolean |
+| IsStable() | boolean |
+| OnStable(Callback) | fires on entering the stable state |
+| OnUnstable(Callback) | fires on leaving it |
 | GetFrameRate() | current percentile frame rate, nil until enough samples |
+| Stats() | table of Rate, MinRate, MaxRate, Changes, Uptime, Idle |
 | OnChanged(Callback) | fires on every tier change |
 | Report() | printable state summary |
 
-Config keys: `TargetFrameRate`, `Interval`, `Cooldown`, `Percentile`, `Headroom`, `Window`.
+Config keys: `TargetFrameRate`, `Interval`, `Cooldown`, `Percentile`, `Headroom`, `Window`, `PanicFrameTime`, `StableAfter`.
 
 ## limitations
 
 - Client only. It measures render frames.
 - It only scales what you register. It cannot touch the engine graphics gauge, that property is not writable from a script.
 - It cannot attribute a drop to a specific system. It orders changes by the `Priority` values passed in.
-- One tier change per interval.
+- One tier change per interval, except the panic path which can drop once per frame.
 - A tier change only helps if that system's frame cost differs across its tiers.
 
 ## license
